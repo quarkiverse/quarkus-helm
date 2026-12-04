@@ -1,5 +1,6 @@
 package io.quarkiverse.helm.deployment;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -364,6 +365,222 @@ public class QuarkusHelmWriterSessionListenerTest {
                 "Nested properties without dotted keys should keep working. Actual content:\n" + values);
     }
 
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldCopyUserTemplateWithoutFunctionsVerbatimIntoChart() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-verbatim-plain";
+        Path inputDir = tempDir.resolve("input-verbatim-plain");
+        Path outputDir = tempDir.resolve("output-verbatim-plain");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("templates"));
+        Files.createDirectories(outputDir);
+
+        String dashboard = "apiVersion: v1\n" +
+                "kind: ConfigMap\n" +
+                "metadata:\n" +
+                "  name: my-dashboard\n" +
+                "  labels:\n" +
+                "    grafana_dashboard: \"1\"\n" +
+                "data:\n" +
+                "  dashboard.json: \"{}\"\n";
+        Files.writeString(inputDir.resolve("templates").resolve("grafana-dashboard.yaml"), dashboard);
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path copied = outputDir.resolve(chartName).resolve("templates").resolve("grafana-dashboard.yaml");
+        assertTrue(Files.exists(copied),
+                "A user template that matches no generated resource should be copied verbatim into the chart");
+        assertEquals(dashboard, Files.readString(copied),
+                "The user template should be copied without modifications");
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldCopyUnusedUserTemplateWithFunctionsVerbatimIntoChart() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-verbatim-functions";
+        Path inputDir = tempDir.resolve("input-verbatim-functions");
+        Path outputDir = tempDir.resolve("output-verbatim-functions");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("templates"));
+        Files.createDirectories(outputDir);
+
+        String dashboard = "{{- define \"mychart.labels\" }}\n" +
+                "    generator: helm\n" +
+                "{{- end }}\n" +
+                "apiVersion: v1\n" +
+                "kind: ConfigMap\n" +
+                "metadata:\n" +
+                "  name: my-dashboard\n";
+        Files.writeString(inputDir.resolve("templates").resolve("dashboard.yaml"), dashboard);
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path copied = outputDir.resolve(chartName).resolve("templates").resolve("dashboard.yaml");
+        assertTrue(Files.exists(copied),
+                "A user template with functions that match no generated resource should be copied verbatim "
+                        + "so its resources are not dropped");
+        String content = Files.readString(copied);
+        assertTrue(content.contains("{{- define \"mychart.labels\" }}"),
+                "The copied template should keep its functions. Actual content:\n" + content);
+        assertTrue(content.contains("name: my-dashboard"),
+                "The copied template should keep its resources. Actual content:\n" + content);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldNotCopyVerbatimUserTemplateConsumedByGeneratedResource() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-consumed";
+        Path inputDir = tempDir.resolve("input-consumed");
+        Path outputDir = tempDir.resolve("output-consumed");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("templates"));
+        Files.createDirectories(outputDir);
+
+        Files.writeString(inputDir.resolve("templates").resolve("deployment.yaml"),
+                "{{- define \"mychart.labels\" }}\n    generator: helm\n{{- end }}\n");
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path deployment = outputDir.resolve(chartName).resolve("templates").resolve("deployment.yaml");
+        assertTrue(Files.exists(deployment), "The generated Deployment template should exist");
+        String content = Files.readString(deployment);
+        assertTrue(content.contains("{{- define \"mychart.labels\" }}"),
+                "The functions of the user template should be merged into the generated resource. Actual content:\n"
+                        + content);
+        assertTrue(content.contains("kind: Deployment"),
+                "The generated Deployment body should be present. Actual content:\n" + content);
+        assertTrue(content.indexOf("kind: Deployment") == content.lastIndexOf("kind: Deployment"),
+                "The user template must not be copied verbatim on top of the generated resource. Actual content:\n"
+                        + content);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldCopyConfiguredAdditionalChartFilesIntoChart() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-additional-files";
+        Path inputDir = tempDir.resolve("input-additional-files");
+        Path outputDir = tempDir.resolve("output-additional-files");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("dashboards").resolve("nested"));
+        Files.createDirectories(outputDir);
+
+        Files.writeString(inputDir.resolve("dashboards").resolve("grafana.json"), "{\"title\": \"my-dashboard\"}");
+        Files.writeString(inputDir.resolve("dashboards").resolve("nested").resolve("deep.json"), "{}");
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir) {
+            @Override
+            public Optional<java.util.List<String>> additionalChartFiles() {
+                return Optional.of(java.util.List.of("dashboards"));
+            }
+        };
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path chart = outputDir.resolve(chartName);
+        Path copiedFile = chart.resolve("dashboards").resolve("grafana.json");
+        assertTrue(Files.exists(copiedFile),
+                "A configured additional chart file should be copied into the chart root");
+        assertEquals("{\"title\": \"my-dashboard\"}", Files.readString(copiedFile),
+                "The additional chart file should be copied without modifications");
+        assertTrue(Files.exists(chart.resolve("dashboards").resolve("nested").resolve("deep.json")),
+                "Configured additional chart directories should be copied recursively");
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldNotCopyUnconfiguredInputFilesIntoChartRoot() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-unconfigured-files";
+        Path inputDir = tempDir.resolve("input-unconfigured-files");
+        Path outputDir = tempDir.resolve("output-unconfigured-files");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("assets"));
+        Files.createDirectories(outputDir);
+
+        Files.writeString(inputDir.resolve("assets").resolve("asset.json"), "{}");
+        Files.writeString(inputDir.resolve("random-file.txt"), "not a chart file");
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path chart = outputDir.resolve(chartName);
+        assertFalse(Files.exists(chart.resolve("assets")),
+                "Input files that are not in the allowlist or the configuration must not be copied");
+        assertFalse(Files.exists(chart.resolve("random-file.txt")),
+                "Input files that are not in the allowlist or the configuration must not be copied");
+    }
+
     private static ValueReferenceConfig valueReference(String value, String profile, Map<String, String> valueAsMap) {
         return new ValueReferenceConfig() {
             @Override
@@ -714,6 +931,11 @@ public class QuarkusHelmWriterSessionListenerTest {
         @Override
         public String inputDirectory() {
             return inputDir.toString();
+        }
+
+        @Override
+        public Optional<java.util.List<String>> additionalChartFiles() {
+            return Optional.empty();
         }
 
         @Override

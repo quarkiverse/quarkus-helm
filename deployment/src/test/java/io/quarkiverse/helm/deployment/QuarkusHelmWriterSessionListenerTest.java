@@ -581,6 +581,176 @@ public class QuarkusHelmWriterSessionListenerTest {
                 "Input files that are not in the allowlist or the configuration must not be copied");
     }
 
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldNotFailWhenRegeneratingChartWithExistingVerbatimTemplate() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-rerun-collision";
+        Path inputDir = tempDir.resolve("input-rerun-collision");
+        Path outputDir = tempDir.resolve("output-rerun-collision");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("templates"));
+        Files.createDirectories(outputDir);
+
+        String dashboard = "apiVersion: v1\n" +
+                "kind: ConfigMap\n" +
+                "metadata:\n" +
+                "  name: my-dashboard\n";
+        Files.writeString(inputDir.resolve("templates").resolve("grafana-dashboard.yaml"), dashboard);
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+        Map<String, byte[]> generatedFiles = buildGeneratedFiles();
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                generatedFiles,
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path copied = outputDir.resolve(chartName).resolve("templates").resolve("grafana-dashboard.yaml");
+        assertTrue(Files.exists(copied), "The first run should copy the unused user template into the chart");
+        String contentAfterFirstRun = Files.readString(copied);
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                generatedFiles,
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        assertTrue(Files.exists(copied),
+                "Re-running the chart generation must not remove the already copied template");
+        assertEquals(contentAfterFirstRun, Files.readString(copied),
+                "Re-running the chart generation must not overwrite or duplicate the copied template");
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldIgnoreConfiguredAdditionalChartFileMissingFromInputDirectory() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-missing-additional-file";
+        Path inputDir = tempDir.resolve("input-missing-additional-file");
+        Path outputDir = tempDir.resolve("output-missing-additional-file");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir) {
+            @Override
+            public Optional<java.util.List<String>> additionalChartFiles() {
+                return Optional.of(java.util.List.of("does-not-exist"));
+            }
+        };
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        assertFalse(Files.exists(outputDir.resolve(chartName).resolve("does-not-exist")),
+                "A configured additional chart file that is missing from the input directory must be ignored");
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldCopyConfiguredAdditionalChartFileEntryCaseInsensitively() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-case-insensitive";
+        Path inputDir = tempDir.resolve("input-case-insensitive");
+        Path outputDir = tempDir.resolve("output-case-insensitive");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(inputDir.resolve("dashboards"));
+        Files.createDirectories(outputDir);
+
+        Files.writeString(inputDir.resolve("dashboards").resolve("grafana.json"), "{\"title\": \"my-dashboard\"}");
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir) {
+            @Override
+            public Optional<java.util.List<String>> additionalChartFiles() {
+                return Optional.of(java.util.List.of("Dashboards"));
+            }
+        };
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        assertTrue(Files.exists(outputDir.resolve(chartName).resolve("dashboards").resolve("grafana.json")),
+                "Additional chart file names should be matched case-insensitively against the input directory entries");
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/519
+    @Test
+    public void shouldCopySingleConfiguredAdditionalChartFileIntoChartRoot() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-single-file";
+        Path inputDir = tempDir.resolve("input-single-file");
+        Path outputDir = tempDir.resolve("output-single-file");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        String notes = "The dashboards are consumed via .Files.Get";
+        Files.writeString(inputDir.resolve("files-notes.txt"), notes);
+
+        Project project = buildProject(inputDir);
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir) {
+            @Override
+            public Optional<java.util.List<String>> additionalChartFiles() {
+                return Optional.of(java.util.List.of("files-notes.txt"));
+            }
+        };
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path copied = outputDir.resolve(chartName).resolve("files-notes.txt");
+        assertTrue(Files.exists(copied),
+                "A configured additional chart file (not a directory) should be copied into the chart root");
+        assertEquals(notes, Files.readString(copied),
+                "The single additional chart file should be copied without modifications");
+    }
+
     private static ValueReferenceConfig valueReference(String value, String profile, Map<String, String> valueAsMap) {
         return new ValueReferenceConfig() {
             @Override

@@ -180,6 +180,15 @@ public interface HelmChartConfig {
     String inputDirectory();
 
     /**
+     * Additional file or directory names from the input directory to copy verbatim into the root of the generated
+     * chart, in addition to the well-known ones (LICENSE, app-readme.md, questions.yml or questions.yaml,
+     * requirements.yml or requirements.yaml, and the "crds" directory). Directories are copied recursively.
+     *
+     * Useful for chart assets that templates consume via {{ .Files.Get }}.
+     */
+    Optional<List<String>> additionalChartFiles();
+
+    /**
      * The output folder in which to place the Helm generated folder. The folder is relative to the target output directory
      * in Quarkus that is also configurable using the property `quarkus.package.output-directory`.
      *

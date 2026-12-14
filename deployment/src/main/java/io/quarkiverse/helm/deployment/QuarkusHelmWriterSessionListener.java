@@ -118,7 +118,7 @@ public class QuarkusHelmWriterSessionListener {
                 // To follow Helm file structure standards:
                 artifacts.putAll(createEmptyChartFolder(name, outputDir));
                 artifacts.putAll(addNotesIntoTemplatesFolder(name, helmConfig, inputDir, outputDir));
-                artifacts.putAll(addAdditionalResources(name, inputDir, outputDir));
+                artifacts.putAll(addAdditionalResources(name, helmConfig, inputDir, outputDir));
                 artifacts.putAll(addAdditionalCRDs(name, outputDir, additionalCRDs));
 
                 // Final step: packaging
@@ -135,15 +135,19 @@ public class QuarkusHelmWriterSessionListener {
         return artifacts;
     }
 
-    private Map<String, String> addAdditionalResources(String name, Path inputDir, Path outputDir)
+    private Map<String, String> addAdditionalResources(String name, HelmChartConfig helmConfig, Path inputDir,
+            Path outputDir)
             throws IOException {
         if (inputDir == null || !inputDir.toFile().exists()) {
             return Collections.emptyMap();
         }
 
+        List<String> additionalChartFiles = new ArrayList<>(ADDITIONAL_CHART_FILES);
+        helmConfig.additionalChartFiles().ifPresent(additionalChartFiles::addAll);
+
         Map<String, String> artifacts = new HashMap<>();
         for (File source : inputDir.toFile().listFiles()) {
-            if (ADDITIONAL_CHART_FILES.stream().anyMatch(source.getName()::equalsIgnoreCase)) {
+            if (additionalChartFiles.stream().anyMatch(source.getName()::equalsIgnoreCase)) {
                 artifacts.putAll(addAdditionalResource(name, outputDir, source));
             }
         }
@@ -178,15 +182,28 @@ public class QuarkusHelmWriterSessionListener {
 
         Path destination = getChartOutputDir(name, outputDir).resolve(source.getName());
         if (source.isDirectory()) {
-            Files.createDirectory(destination);
-            for (File file : source.listFiles()) {
-                Files.copy(new FileInputStream(file), destination.resolve(file.getName()));
-            }
+            copyDirectoryRecursively(source, destination);
         } else {
             Files.copy(new FileInputStream(source), destination);
         }
 
         return Collections.singletonMap(destination.toString(), EMPTY);
+    }
+
+    private void copyDirectoryRecursively(File source, Path destination) throws IOException {
+        Files.createDirectories(destination);
+        File[] children = source.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            Path childDestination = destination.resolve(child.getName());
+            if (child.isDirectory()) {
+                copyDirectoryRecursively(child, childDestination);
+            } else {
+                Files.copy(new FileInputStream(child), childDestination);
+            }
+        }
     }
 
     private void fetchDependencies(String name, HelmChartConfig helmConfig, Path outputDir) {
@@ -369,8 +386,10 @@ public class QuarkusHelmWriterSessionListener {
         Path templatesDir = getChartOutputDir(name, outputDir).resolve(TEMPLATES);
         Files.createDirectories(templatesDir);
 
-        Map<String, String> functionsByResource = processUserDefinedTemplates(inputDir, templates, templatesDir);
-        Set<String> unusedUserTemplates = new HashSet<>(functionsByResource.keySet());
+        Set<String> userTemplateNames = new HashSet<>();
+        Map<String, String> functionsByResource = processUserDefinedTemplates(inputDir, templates, templatesDir,
+                userTemplateNames);
+        Set<String> unusedUserTemplates = new HashSet<>(userTemplateNames);
         // Split yamls in separated files by kind
         for (Map<Object, Object> resource : resources) {
             String kind = (String) resource.get(KIND);
@@ -428,10 +447,7 @@ public class QuarkusHelmWriterSessionListener {
         }
 
         for (String unusedUserTemplate : unusedUserTemplates) {
-            LOGGER.warn(String.format("The user template '%s' was ignored because there is no generated resource "
-                    + "of kind '%s'. To add new resources, use 'src/main/kubernetes/kubernetes.yml' instead.",
-                    inputDir.resolve(TEMPLATES).resolve(unusedUserTemplate),
-                    StringUtils.removeEnd(unusedUserTemplate, YAML)));
+            copyUnusedUserTemplate(inputDir, templates, templatesDir, unusedUserTemplate);
         }
 
         if (!additionalTemplates.isEmpty()) {
@@ -874,7 +890,8 @@ public class QuarkusHelmWriterSessionListener {
                 .anyMatch(replaced -> replaced.kind().equals(kind) && replaced.name().equals(name));
     }
 
-    private Map<String, String> processUserDefinedTemplates(Path inputDir, Map<String, String> templates, Path templatesDir)
+    private Map<String, String> processUserDefinedTemplates(Path inputDir, Map<String, String> templates,
+            Path templatesDir, Set<String> userTemplateNames)
             throws IOException {
         Map<String, String> functionsByResource = new HashMap<>();
 
@@ -888,6 +905,7 @@ public class QuarkusHelmWriterSessionListener {
                     Files.copy(new FileInputStream(userTemplateFile), output);
                     templates.put(output.toString(), EMPTY);
                 } else {
+                    userTemplateNames.add(userTemplateFile.getName());
                     // it's a resource template, let's extract only the template functions and include
                     // it into the generated file later.
                     String[] userResource = FileUtils.lines(userTemplateFile);
@@ -901,18 +919,35 @@ public class QuarkusHelmWriterSessionListener {
                         }
                     }
 
-                    if (sb.length() == 0) {
-                        LOGGER.warn(String.format("The user template '%s' was ignored because it does not contain "
-                                + "any template function. Only the '{{- define }}' blocks of these files are added "
-                                + "to the generated resource of the same kind.", userTemplateFile));
-                        continue;
+                    if (sb.length() > 0) {
+                        functionsByResource.put(userTemplateFile.getName(), sb.toString());
                     }
-
-                    functionsByResource.put(userTemplateFile.getName(), sb.toString());
+                    // templates without functions are copied verbatim later, when no generated resource
+                    // of the same kind consumed them (see #519).
                 }
             }
         }
         return functionsByResource;
+    }
+
+    /**
+     * Copies a user template that no generated resource consumed verbatim into the chart, so self-contained
+     * resources that the Quarkus/Dekorate pipeline does not generate are not silently dropped (see #519).
+     */
+    private void copyUnusedUserTemplate(Path inputDir, Map<String, String> templates, Path templatesDir,
+            String userTemplateName) throws IOException {
+        Path source = inputDir.resolve(TEMPLATES).resolve(userTemplateName);
+        Path target = templatesDir.resolve(userTemplateName);
+        if (Files.exists(target)) {
+            LOGGER.warn(String.format("The user template '%s' was not copied because the chart already contains "
+                    + "a '%s' file.", source, userTemplateName));
+            return;
+        }
+
+        Files.copy(source, target);
+        templates.put(target.toString(), EMPTY);
+        LOGGER.info(String.format("The user template '%s' matches no generated resource and was copied verbatim.",
+                source));
     }
 
     private ValuesHolder populateValuesFromConfig(HelmChartConfig helmConfig, Path inputDir) {

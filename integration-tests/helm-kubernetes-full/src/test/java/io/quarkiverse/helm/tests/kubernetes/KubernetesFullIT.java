@@ -118,6 +118,9 @@ public class KubernetesFullIT {
         assertNull(envs.get("simple_property"));
         // Should not create a system properties for an existing values file
         assertNull(envs.get("depA"));
+        // Should not map the env vars from a Secret or ConfigMap key, as the value is the name of the key
+        assertNull(envs.get("FROM_SECRET"));
+        assertNull(envs.get("FROM_CONFIGMAP"));
     }
 
     @Test

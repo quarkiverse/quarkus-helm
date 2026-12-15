@@ -8,12 +8,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.dekorate.ConfigReference;
 import io.dekorate.project.BuildInfo;
 import io.dekorate.project.Project;
 
@@ -362,6 +364,90 @@ public class QuarkusHelmWriterSessionListenerTest {
                 "Annotation keys with dots should not be split into nested maps. Actual content:\n" + values);
         assertTrue(values.contains("replicas: 3"),
                 "Nested properties without dotted keys should keep working. Actual content:\n" + values);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/454
+    @Test
+    public void shouldNotMapEnvVarsFromSecretOrConfigMapKeysIntoValues() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-env-mapping";
+        Path inputDir = tempDir.resolve("input-env-mapping");
+        Path outputDir = tempDir.resolve("output-env-mapping");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        Project project = buildProject(inputDir);
+
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir);
+
+        String deploymentYaml = "apiVersion: apps/v1\n" +
+                "kind: Deployment\n" +
+                "metadata:\n" +
+                "  name: test-app\n" +
+                "spec:\n" +
+                "  template:\n" +
+                "    spec:\n" +
+                "      containers:\n" +
+                "        - name: test-app\n" +
+                "          image: test-app:latest\n" +
+                "          env:\n" +
+                "            - name: PLAIN\n" +
+                "              value: foobar\n" +
+                "            - name: FROM_SECRET\n" +
+                "              valueFrom:\n" +
+                "                secretKeyRef:\n" +
+                "                  key: secret-key\n" +
+                "                  name: test-secret\n" +
+                "            - name: FROM_CONFIGMAP\n" +
+                "              valueFrom:\n" +
+                "                configMapKeyRef:\n" +
+                "                  key: configmap-key\n" +
+                "                  name: test-configmap\n";
+        Map<String, byte[]> generatedFiles = new LinkedHashMap<>();
+        generatedFiles.put("kubernetes.yml", deploymentYaml.getBytes());
+
+        // Dekorate provides a reference to the `value` field of the env var using the Secret/ConfigMap key as value
+        List<ConfigReference> valueReferencesFromDecorators = List.of(
+                envValueReference("PLAIN", "foobar"),
+                envValueReference("FROM_SECRET", "secret-key"),
+                envValueReference("FROM_CONFIGMAP", "configmap-key"));
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                valueReferencesFromDecorators,
+                inputDir,
+                outputDir,
+                generatedFiles,
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        String values = Files.readString(outputDir.resolve(chartName).resolve("values.yaml"));
+        assertTrue(values.contains("PLAIN: foobar"),
+                "The env var with a plain value should be mapped into values.yaml. Actual content:\n" + values);
+        assertFalse(values.contains("FROM_SECRET"),
+                "The env var from a Secret key should not be mapped into values.yaml. Actual content:\n" + values);
+        assertFalse(values.contains("FROM_CONFIGMAP"),
+                "The env var from a ConfigMap key should not be mapped into values.yaml. Actual content:\n" + values);
+
+        String deployment = Files.readString(outputDir.resolve(chartName).resolve("templates").resolve("deployment.yaml"));
+        assertTrue(deployment.contains("{{ .Values.app.envs.PLAIN | quote }}"),
+                "The env var with a plain value should use the value from values.yaml. Actual content:\n" + deployment);
+        assertTrue(deployment.contains("key: secret-key") && deployment.contains("name: test-secret"),
+                "The secretKeyRef should not be modified. Actual content:\n" + deployment);
+        assertTrue(deployment.contains("key: configmap-key") && deployment.contains("name: test-configmap"),
+                "The configMapKeyRef should not be modified. Actual content:\n" + deployment);
+    }
+
+    private static ConfigReference envValueReference(String name, String value) {
+        return new ConfigReference.Builder(ConfigReference.joinProperties("envs." + name),
+                "(metadata.name == test-app).spec.template.spec.containers.(name == test-app).env.(name == " + name
+                        + ").value")
+                .withValue(value)
+                .build();
     }
 
     private static ValueReferenceConfig valueReference(String value, String profile, Map<String, String> valueAsMap) {

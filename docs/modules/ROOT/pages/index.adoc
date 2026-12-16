@@ -738,6 +738,16 @@ quarkus.helm.expressions.1.expression={{- range $key, $val := .Values.app.favori
 
 The Quarkus Helm extension will replace the specified path with the provided expression.
 
+If the same expression needs to be applied to several places, you can provide a comma-separated list of YAMLPath expressions using `paths` instead of repeating the expression for each `path`. For example, to use the https://helm.sh/docs/chart_template_guide/builtin_objects/[Helm built-in object] `.Release.Name` in the `app.kubernetes.io/instance` label of the pods and in the selectors that match it:
+
+[source,properties]
+----
+quarkus.helm.expressions.releaseName.paths=(kind == Deployment).spec.template.metadata.labels.'app.kubernetes.io/instance',(kind == Deployment).spec.selector.matchLabels.'app.kubernetes.io/instance',(kind == Service).spec.selector.'app.kubernetes.io/instance'
+quarkus.helm.expressions.releaseName.expression={{ .Release.Name }}
+----
+
+Either `path` or `paths` must be set, but not both: the build fails if an expression sets the two properties.
+
 To provide your custom templates, you can add them into the folder `src/main/helm/templates/_helpers.tpl`, for example:
 
 [source]

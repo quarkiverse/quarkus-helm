@@ -171,6 +171,18 @@ public class KubernetesFullIT {
         assertEquals("Always", app.get("restartPolicy"));
     }
 
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/334
+    @Test
+    public void shouldApplyExpressionToAllThePaths() throws IOException {
+        String deployment = Strings.read(getResourceAsStream("templates/deployment.yaml"));
+        assertTrue(deployment.contains("helm-release-name: {{ .Release.Name }}"),
+                "Expression was not applied to the Deployment path. Actual content:\n" + deployment);
+
+        String service = Strings.read(getResourceAsStream("templates/service.yaml"));
+        assertTrue(service.contains("helm-release-name: {{ .Release.Name }}"),
+                "Expression was not applied to the Service path. Actual content:\n" + service);
+    }
+
     @Test
     public void shouldAddNewAnnotationToService() throws IOException {
         String service = Strings.read(getResourceAsStream("templates/service.yaml"));

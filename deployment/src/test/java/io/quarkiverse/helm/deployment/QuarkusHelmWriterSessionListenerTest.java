@@ -1,6 +1,8 @@
 package io.quarkiverse.helm.deployment;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -8,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -256,6 +259,149 @@ public class QuarkusHelmWriterSessionListenerTest {
                 "Helm control-flow directives should be preserved. Actual content:\n" + content);
     }
 
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/334
+    @Test
+    public void shouldApplyExpressionToAllThePaths() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-paths";
+        Path inputDir = tempDir.resolve("input-paths");
+        Path outputDir = tempDir.resolve("output-paths");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        Project project = buildProject(inputDir);
+
+        Map<String, ExpressionConfig> expressions = new LinkedHashMap<>();
+        expressions.put("releaseName", expression(
+                null,
+                List.of("(kind == Service).metadata.name",
+                        "(kind == Service).metadata.labels.'app.kubernetes.io/instance'",
+                        "(kind == Service).spec.selector.'app.kubernetes.io/instance'",
+                        // Does not match the resource, so it must be ignored
+                        "(kind == Deployment).metadata.name"),
+                "{{ .Release.Name }}"));
+
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir, expressions);
+
+        String plainYaml = "apiVersion: v1\n" +
+                "kind: Service\n" +
+                "metadata:\n" +
+                "  name: my-service\n" +
+                "  labels:\n" +
+                "    app.kubernetes.io/instance: my-instance\n" +
+                "spec:\n" +
+                "  selector:\n" +
+                "    app.kubernetes.io/instance: my-instance\n";
+        String helmTemplate = "apiVersion: v1\n" +
+                "kind: Service\n" +
+                "metadata:\n" +
+                "  name: my-templated-service\n" +
+                "  namespace: {{ .Release.Namespace }}\n";
+        Map<String, byte[]> additionalTemplates = new LinkedHashMap<>();
+        additionalTemplates.put("my-service.yaml", plainYaml.getBytes());
+        additionalTemplates.put("my-templated-service.yaml", helmTemplate.getBytes());
+
+        listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                additionalTemplates,
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path templatesDir = outputDir.resolve(chartName).resolve("templates");
+
+        // Plain YAML: applied via YAMLPath
+        String content = Files.readString(templatesDir.resolve("my-service.yaml"));
+        assertTrue(content.contains("name: {{ .Release.Name }}"),
+                "The expression should be applied to the first of the 'paths'. Actual content:\n" + content);
+        assertFalse(content.contains("my-instance"),
+                "The expression should be applied to all the 'paths'. Actual content:\n" + content);
+        assertEquals(3, content.split(java.util.regex.Pattern.quote("{{ .Release.Name }}"), -1).length - 1,
+                "The expression should be applied three times. Actual content:\n" + content);
+
+        // Helm template: applied via string replacement
+        String templatedContent = Files.readString(templatesDir.resolve("my-templated-service.yaml"));
+        assertTrue(templatedContent.contains("name: {{ .Release.Name }}"),
+                "The expression should be applied to the Helm template. Actual content:\n" + templatedContent);
+        assertFalse(templatedContent.contains("my-templated-service"),
+                "The original name should have been replaced. Actual content:\n" + templatedContent);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/334
+    @Test
+    public void shouldFailWhenExpressionDoesNotDefineAnyPath() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-no-paths";
+        Path inputDir = tempDir.resolve("input-no-paths");
+        Path outputDir = tempDir.resolve("output-no-paths");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        Project project = buildProject(inputDir);
+
+        Map<String, ExpressionConfig> expressions = new LinkedHashMap<>();
+        expressions.put("releaseName", expression(null, null, "{{ .Release.Name }}"));
+
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir, expressions);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList()));
+        assertTrue(exception.getMessage().contains("quarkus.helm.expressions.releaseName.paths"),
+                "The error should point to the misconfigured expression. Actual message: " + exception.getMessage());
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/334
+    @Test
+    public void shouldFailWhenExpressionDefinesBothPathAndPaths() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "test-chart-path-and-paths";
+        Path inputDir = tempDir.resolve("input-path-and-paths");
+        Path outputDir = tempDir.resolve("output-path-and-paths");
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        Project project = buildProject(inputDir);
+
+        Map<String, ExpressionConfig> expressions = new LinkedHashMap<>();
+        expressions.put("releaseName", expression(
+                "(kind == Service).metadata.name",
+                List.of("(kind == Deployment).metadata.name"),
+                "{{ .Release.Name }}"));
+
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir, expressions);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> listener.writeHelmFiles(
+                chartName,
+                project,
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList()));
+        assertTrue(exception.getMessage().contains("Set only one of them"),
+                "The error should explain the misconfiguration. Actual message: " + exception.getMessage());
+    }
+
     // see: https://github.com/quarkiverse/quarkus-helm/issues/462
     @Test
     public void shouldNotLeakProfileValuesIntoOtherValuesFilesWhenUsingMaps() throws IOException {
@@ -486,10 +632,19 @@ public class QuarkusHelmWriterSessionListenerTest {
     }
 
     private static ExpressionConfig expression(String path, String expression) {
+        return expression(path, null, expression);
+    }
+
+    private static ExpressionConfig expression(String path, List<String> paths, String expression) {
         return new ExpressionConfig() {
             @Override
-            public String path() {
-                return path;
+            public Optional<String> path() {
+                return Optional.ofNullable(path);
+            }
+
+            @Override
+            public Optional<List<String>> paths() {
+                return Optional.ofNullable(paths);
             }
 
             @Override
@@ -670,8 +825,13 @@ public class QuarkusHelmWriterSessionListenerTest {
                 // Expression para template Helm (com {{ }})
                 exprs.put("0", new ExpressionConfig() {
                     @Override
-                    public String path() {
-                        return "(kind == ClusterRoleBinding).roleRef.name";
+                    public Optional<String> path() {
+                        return Optional.of("(kind == ClusterRoleBinding).roleRef.name");
+                    }
+
+                    @Override
+                    public Optional<List<String>> paths() {
+                        return Optional.empty();
                     }
 
                     @Override
@@ -688,8 +848,14 @@ public class QuarkusHelmWriterSessionListenerTest {
                 // Expression original para YAML puro
                 exprs.put("0", new ExpressionConfig() {
                     @Override
-                    public String path() {
-                        return "(kind == ClusterRoleBinding && metadata.name == my-cluster-role-binding).roleRef.name";
+                    public Optional<String> path() {
+                        return Optional.of(
+                                "(kind == ClusterRoleBinding && metadata.name == my-cluster-role-binding).roleRef.name");
+                    }
+
+                    @Override
+                    public Optional<List<String>> paths() {
+                        return Optional.empty();
                     }
 
                     @Override

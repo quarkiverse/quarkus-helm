@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +108,7 @@ public class QuarkusHelmWriterSessionListener {
 
             try {
                 LOGGER.info(String.format("Creating Helm Chart \"%s\"", name));
+                validateExpressions(helmConfig);
                 ValuesHolder values = populateValuesFromConfig(helmConfig, inputDir);
                 List<Map<Object, Object>> resources = populateValuesFromConfigReferences(helmConfig, generatedFiles, values,
                         valueReferencesFromDecorators);
@@ -380,15 +382,7 @@ public class QuarkusHelmWriterSessionListener {
             }
 
             // Add user defined expressions
-            if (helmConfig.expressions() != null) {
-                YamlExpressionParser parser = new YamlExpressionParser(Arrays.asList(resource));
-                for (ExpressionConfig expressionConfig : helmConfig.expressions().values()) {
-                    if (expressionConfig.path() != null && expressionConfig.expression() != null) {
-                        readAndSet(parser, expressionConfig.path(), expressionConfig.expression(),
-                                expressionConfig.createIfMissing());
-                    }
-                }
-            }
+            applyExpressionsToResource(resource, helmConfig.expressions());
 
             ensureServiceAccountSubjectNamespaceIsPopulated(resource);
 
@@ -476,15 +470,7 @@ public class QuarkusHelmWriterSessionListener {
         StringBuilder result = new StringBuilder();
         boolean first = true;
         for (Map<Object, Object> resource : resources) {
-            if (helmConfig.expressions() != null) {
-                YamlExpressionParser parser = new YamlExpressionParser(Arrays.asList(resource));
-                for (ExpressionConfig expressionConfig : helmConfig.expressions().values()) {
-                    if (expressionConfig.path() != null && expressionConfig.expression() != null) {
-                        readAndSet(parser, expressionConfig.path(), expressionConfig.expression(),
-                                expressionConfig.createIfMissing());
-                    }
-                }
-            }
+            applyExpressionsToResource(resource, helmConfig.expressions());
 
             ensureServiceAccountSubjectNamespaceIsPopulated(resource);
 
@@ -536,11 +522,13 @@ public class QuarkusHelmWriterSessionListener {
      */
     private String applyExpressionsToHelmTemplate(String content, Map<String, ExpressionConfig> expressions) {
         String result = content;
-        for (ExpressionConfig expressionConfig : expressions.values()) {
-            if (expressionConfig.path() != null && expressionConfig.expression() != null) {
-                String path = expressionConfig.path();
-                String expression = expressionConfig.expression();
+        for (Map.Entry<String, ExpressionConfig> entry : expressions.entrySet()) {
+            String expression = entry.getValue().expression();
+            if (expression == null) {
+                continue;
+            }
 
+            for (String path : getExpressionPaths(entry.getKey(), entry.getValue())) {
                 // Extract the field name from YAMLPath (e.g., ".roleRef.name" from "(kind == ClusterRoleBinding).roleRef.name")
                 String fieldPath = extractFieldPath(path);
                 if (fieldPath == null) {
@@ -558,6 +546,75 @@ public class QuarkusHelmWriterSessionListener {
             }
         }
         return result;
+    }
+
+    /**
+     * Fails fast when an expression does not define any path, even if no resource is generated.
+     */
+    private static void validateExpressions(HelmChartConfig helmConfig) {
+        if (helmConfig.expressions() != null) {
+            helmConfig.expressions().forEach(QuarkusHelmWriterSessionListener::getExpressionPaths);
+        }
+    }
+
+    /**
+     * Applies the user-defined expressions to a resource using YAMLPath.
+     */
+    private static void applyExpressionsToResource(Map<Object, Object> resource, Map<String, ExpressionConfig> expressions) {
+        if (expressions == null || expressions.isEmpty()) {
+            return;
+        }
+
+        YamlExpressionParser parser = new YamlExpressionParser(Arrays.asList(resource));
+        for (Map.Entry<String, ExpressionConfig> entry : expressions.entrySet()) {
+            ExpressionConfig expressionConfig = entry.getValue();
+            if (expressionConfig.expression() == null) {
+                continue;
+            }
+
+            for (String path : getExpressionPaths(entry.getKey(), expressionConfig)) {
+                readAndSet(parser, path, expressionConfig.expression(), expressionConfig.createIfMissing());
+            }
+        }
+    }
+
+    /**
+     * Resolves the YAMLPath paths of an expression from either the `path` or the `paths` property, keeping the order
+     * and discarding duplicates. Setting both properties, or none of them, is a misconfiguration.
+     *
+     * @param name the name of the expression in the configuration, used to report misconfigurations
+     * @param expressionConfig the expression configuration
+     * @return the paths where the expression must be applied
+     */
+    static List<String> getExpressionPaths(String name, ExpressionConfig expressionConfig) {
+        Set<String> paths = new LinkedHashSet<>();
+        addExpressionPath(paths, expressionConfig.path() == null ? null : expressionConfig.path().orElse(null));
+        boolean hasPath = !paths.isEmpty();
+        if (expressionConfig.paths() != null) {
+            for (String path : expressionConfig.paths().orElse(Collections.emptyList())) {
+                addExpressionPath(paths, path);
+            }
+        }
+
+        if (hasPath && expressionConfig.paths() != null && expressionConfig.paths().isPresent()) {
+            throw new IllegalStateException(String.format("The expression '%s' defines both "
+                    + "'quarkus.helm.expressions.%s.path' and 'quarkus.helm.expressions.%s.paths'. Set only one of them.",
+                    name, name, name));
+        }
+
+        if (paths.isEmpty()) {
+            throw new IllegalStateException(String.format("The expression '%s' does not define where to be applied. "
+                    + "Set either 'quarkus.helm.expressions.%s.path' or 'quarkus.helm.expressions.%s.paths'.",
+                    name, name, name));
+        }
+
+        return new ArrayList<>(paths);
+    }
+
+    private static void addExpressionPath(Set<String> paths, String path) {
+        if (path != null && !path.isBlank()) {
+            paths.add(path.trim());
+        }
     }
 
     /**

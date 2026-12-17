@@ -85,6 +85,11 @@ public class QuarkusHelmWriterSessionListener {
     private static final String TEMPLATE_FUNCTION_START_TAG = "{{- define";
     private static final String TEMPLATE_FUNCTION_END_TAG = "{{- end }}";
     private static final String HELM_HELPER_PREFIX = "_";
+    private static final String CRDS = "crds";
+    private static final String FILES = "files";
+    private static final String CRDS_TEMPLATE = CRDS + YAML;
+    private static final String CRDS_INSTALL_PROPERTY = CRDS + ".install";
+    private static final String CRDS_INSTALL_DESCRIPTION = "Determine if the Custom Resource Definitions (CRDs) should be installed or not.";
     private static final boolean APPEND = true;
     private static final Logger LOGGER = Logger.getLogger(QuarkusHelmWriterSessionListener.class);
 
@@ -109,7 +114,9 @@ public class QuarkusHelmWriterSessionListener {
             try {
                 LOGGER.info(String.format("Creating Helm Chart \"%s\"", name));
                 validateExpressions(helmConfig);
-                ValuesHolder values = populateValuesFromConfig(helmConfig, inputDir);
+                boolean crdsAsTemplates = helmConfig.crds().mode() == CrdsMode.TEMPLATES
+                        && hasCRDs(inputDir, additionalCRDs);
+                ValuesHolder values = populateValuesFromConfig(helmConfig, inputDir, crdsAsTemplates);
                 List<Map<Object, Object>> resources = populateValuesFromConfigReferences(helmConfig, generatedFiles, values,
                         valueReferencesFromDecorators);
                 artifacts.putAll(processTemplates(name, helmConfig, inputDir, outputDir, resources, additionalTemplates,
@@ -120,8 +127,11 @@ public class QuarkusHelmWriterSessionListener {
                 // To follow Helm file structure standards:
                 artifacts.putAll(createEmptyChartFolder(name, outputDir));
                 artifacts.putAll(addNotesIntoTemplatesFolder(name, helmConfig, inputDir, outputDir));
-                artifacts.putAll(addAdditionalResources(name, inputDir, outputDir));
-                artifacts.putAll(addAdditionalCRDs(name, outputDir, additionalCRDs));
+                artifacts.putAll(addAdditionalResources(name, inputDir, outputDir, crdsAsTemplates));
+                artifacts.putAll(addAdditionalCRDs(name, outputDir, additionalCRDs, crdsAsTemplates));
+                if (crdsAsTemplates) {
+                    artifacts.putAll(addCRDsTemplate(name, helmConfig, outputDir));
+                }
 
                 // Final step: packaging
                 if (helmConfig.createTarFile() || helmConfig.repository().push()) {
@@ -137,7 +147,7 @@ public class QuarkusHelmWriterSessionListener {
         return artifacts;
     }
 
-    private Map<String, String> addAdditionalResources(String name, Path inputDir, Path outputDir)
+    private Map<String, String> addAdditionalResources(String name, Path inputDir, Path outputDir, boolean crdsAsTemplates)
             throws IOException {
         if (inputDir == null || !inputDir.toFile().exists()) {
             return Collections.emptyMap();
@@ -145,7 +155,16 @@ public class QuarkusHelmWriterSessionListener {
 
         Map<String, String> artifacts = new HashMap<>();
         for (File source : inputDir.toFile().listFiles()) {
-            if (ADDITIONAL_CHART_FILES.stream().anyMatch(source.getName()::equalsIgnoreCase)) {
+            if (crdsAsTemplates && isCRDsDirectory(source)) {
+                // the CRDs are rendered by the CRDs template, so they must not be in the "crds" directory
+                Path crdDir = getCRDsOutputDir(name, outputDir, crdsAsTemplates);
+                Files.createDirectories(crdDir);
+                for (File file : source.listFiles(File::isFile)) {
+                    Path destination = crdDir.resolve(file.getName());
+                    Files.copy(file.toPath(), destination);
+                    artifacts.put(destination.toString(), EMPTY);
+                }
+            } else if (ADDITIONAL_CHART_FILES.stream().anyMatch(source.getName()::equalsIgnoreCase)) {
                 artifacts.putAll(addAdditionalResource(name, outputDir, source));
             }
         }
@@ -153,13 +172,13 @@ public class QuarkusHelmWriterSessionListener {
         return artifacts;
     }
 
-    private Map<String, String> addAdditionalCRDs(String name, Path outputDir, Map<String, byte[]> additionalCRDs)
-            throws IOException {
+    private Map<String, String> addAdditionalCRDs(String name, Path outputDir, Map<String, byte[]> additionalCRDs,
+            boolean crdsAsTemplates) throws IOException {
         if (additionalCRDs == null || additionalCRDs.isEmpty()) {
             return Collections.emptyMap();
         }
 
-        Path crdDir = getChartOutputDir(name, outputDir).resolve("crds");
+        Path crdDir = getCRDsOutputDir(name, outputDir, crdsAsTemplates);
         Files.createDirectories(crdDir);
 
         Map<String, String> artifacts = new HashMap<>();
@@ -170,6 +189,66 @@ public class QuarkusHelmWriterSessionListener {
         }
 
         return artifacts;
+    }
+
+    /**
+     * Generates the template that renders the CRDs of the "files/crds" directory as regular resources. Since the CRDs are
+     * loaded using ".Files.Get", their content is not interpreted by the Helm template engine.
+     */
+    private Map<String, String> addCRDsTemplate(String name, HelmChartConfig helmConfig, Path outputDir) throws IOException {
+        Path template = getChartOutputDir(name, outputDir).resolve(TEMPLATES).resolve(CRDS_TEMPLATE);
+        if (Files.exists(template)) {
+            LOGGER.warnf("The template '%s' already exists, so the template that installs the CRDs won't be generated. "
+                    + "The CRDs are available in the '%s/%s' directory of the chart.", CRDS_TEMPLATE, FILES, CRDS);
+            return Collections.emptyMap();
+        }
+
+        List<String> lines = new ArrayList<>();
+        lines.add(String.format(IF_STATEMENT_START_TAG, deductProperty(helmConfig, CRDS_INSTALL_PROPERTY)));
+        lines.add("{{- range $path, $_ := .Files.Glob \"" + FILES + "/" + CRDS + "/*.{yml,yaml}\" }}");
+        lines.add("{{- range $document := regexSplit \"(?m)^---\\\\s*$\" ($.Files.Get $path) -1 }}");
+        lines.add("{{- $crd := fromYaml $document }}");
+        lines.add("{{- if $crd }}");
+        if (helmConfig.crds().keep()) {
+            lines.add("{{- $annotations := merge (dict \"helm.sh/resource-policy\" \"keep\") "
+                    + "(default dict $crd.metadata.annotations) }}");
+            lines.add("{{- $_ := set $crd.metadata \"annotations\" $annotations }}");
+        }
+        lines.add("---");
+        lines.add("{{ toYaml $crd }}");
+        lines.add("{{- end }}");
+        lines.add("{{- end }}");
+        lines.add("{{- end }}");
+        lines.add("{{- end }}");
+
+        return writeFile(String.join(System.lineSeparator(), lines) + System.lineSeparator(), template);
+    }
+
+    private Path getCRDsOutputDir(String name, Path outputDir, boolean crdsAsTemplates) {
+        Path chartDir = getChartOutputDir(name, outputDir);
+        return crdsAsTemplates ? chartDir.resolve(FILES).resolve(CRDS) : chartDir.resolve(CRDS);
+    }
+
+    private boolean hasCRDs(Path inputDir, Map<String, byte[]> additionalCRDs) {
+        if (additionalCRDs != null && !additionalCRDs.isEmpty()) {
+            return true;
+        }
+
+        if (inputDir == null || !inputDir.toFile().exists()) {
+            return false;
+        }
+
+        for (File source : inputDir.toFile().listFiles()) {
+            if (isCRDsDirectory(source) && source.listFiles(File::isFile).length > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private boolean isCRDsDirectory(File source) {
+        return source.isDirectory() && CRDS.equalsIgnoreCase(source.getName());
     }
 
     private Map<String, String> addAdditionalResource(String name, Path outputDir, File source)
@@ -972,7 +1051,7 @@ public class QuarkusHelmWriterSessionListener {
         return functionsByResource;
     }
 
-    private ValuesHolder populateValuesFromConfig(HelmChartConfig helmConfig, Path inputDir) {
+    private ValuesHolder populateValuesFromConfig(HelmChartConfig helmConfig, Path inputDir, boolean crdsAsTemplates) {
         ValuesHolder values = new ValuesHolder();
 
         // Populate expressions from conditions
@@ -994,6 +1073,16 @@ public class QuarkusHelmWriterSessionListener {
             ConfigReference configReference = new ConfigReference.Builder(propertyName, new String[0])
                     .withDescription(addIfStatement.getValue().description())
                     .withValue(addIfStatement.getValue().withDefaultValue())
+                    .build();
+            values.put(propertyName, configReference);
+        }
+
+        // Populate the flag to install the CRDs
+        if (crdsAsTemplates) {
+            String propertyName = deductProperty(helmConfig, CRDS_INSTALL_PROPERTY);
+            ConfigReference configReference = new ConfigReference.Builder(propertyName, new String[0])
+                    .withDescription(CRDS_INSTALL_DESCRIPTION)
+                    .withValue(true)
                     .build();
             values.put(propertyName, configReference);
         }

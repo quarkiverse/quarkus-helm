@@ -1019,6 +1019,14 @@ public class QuarkusHelmWriterSessionListener {
             // Next, process the environmental properties, so we can decide if it's a property coming from values.yaml or not.
             for (ConfigReference valueReference : valuesReferences) {
                 if (valueIsEnvironmentProperty(valueReference)) {
+                    // Dekorate provides a reference to the `value` field of all the env vars, including the ones that
+                    // are mapped from a Secret or ConfigMap key (`valueFrom`), where the value is the name of the key.
+                    // These references point to a field that does not exist, so they must not be added to the values.
+                    if (!createIfMissingByReference.containsKey(valueReference)
+                            && !anyPathExists(parser, valueReference)) {
+                        continue;
+                    }
+
                     String valueReferenceProperty = deductProperty(helmConfig, valueReference.getProperty());
                     Object valueReferenceValue = valueReference.getValue();
                     String environmentProperty = getEnvironmentPropertyName(valueReference);
@@ -1048,6 +1056,22 @@ public class QuarkusHelmWriterSessionListener {
 
     private boolean valueIsEnvironmentProperty(ConfigReference valueReference) {
         return valueReference.getProperty().contains(ENVIRONMENT_PROPERTY_GROUP);
+    }
+
+    private boolean anyPathExists(YamlExpressionParser parser, ConfigReference valueReference) {
+        String[] paths = valueReference.getPaths();
+        if (paths == null || paths.length == 0) {
+            // the reference is not bound to any field of the resources.
+            return true;
+        }
+
+        for (String path : paths) {
+            if (!parser.read(path).isEmpty()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private String getEnvironmentPropertyName(ConfigReference valueReference) {

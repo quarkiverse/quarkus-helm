@@ -14,8 +14,6 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -67,12 +65,8 @@ final class OciHelmChartPusher implements HelmChartPusher {
             annotations.put(Const.ANNOTATION_DESCRIPTION, chart.getDescription());
         }
 
-        // Since oras-java 0.9.2 the default executor uses daemon threads, but it is never shut down, so each push would
-        // leave idle threads behind in long-running build JVMs (e.g. mvnd or the Gradle daemon). We own the executor and
-        // shut it down once the push is done.
-        ExecutorService executor = Executors.newCachedThreadPool();
         try {
-            registry(repository, executor).pushArtifact(ref,
+            registry(repository).pushArtifact(ref,
                     ArtifactType.from(Const.HELM_CONFIG_MEDIA_TYPE),
                     Annotations.ofManifest(annotations),
                     config(chart),
@@ -80,8 +74,6 @@ final class OciHelmChartPusher implements HelmChartPusher {
                     LocalPath.of(tarball.toPath(), Const.HELM_CONTENT_MEDIA_TYPE));
         } catch (OrasException e) {
             throw new RuntimeException("Couldn't push the Helm chart to the OCI registry: " + e.getMessage(), e);
-        } finally {
-            executor.shutdown();
         }
         LOGGER.info("Helm chart was successfully pushed to the OCI registry as '" + ref + "'.");
     }
@@ -97,7 +89,7 @@ final class OciHelmChartPusher implements HelmChartPusher {
         return repository + "/" + chart.getName() + ":" + chart.getVersion().replace('+', '_');
     }
 
-    private static Registry registry(HelmRepository repository, ExecutorService executor) {
+    private static Registry registry(HelmRepository repository) {
         Registry.Builder builder = Registry.builder();
         if (isNotEmpty(repository.getUsername()) && isNotEmpty(repository.getPassword())) {
             builder = builder.defaults(repository.getUsername(), repository.getPassword());
@@ -105,7 +97,7 @@ final class OciHelmChartPusher implements HelmChartPusher {
             // credentials from the environment, e.g. `~/.docker/config.json`
             builder = builder.defaults();
         }
-        return builder.withInsecure(repository.insecure()).withExecutorService(executor).build();
+        return builder.withInsecure(repository.insecure()).build();
     }
 
     private static Config config(Chart chart) throws IOException {

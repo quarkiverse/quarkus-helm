@@ -1387,4 +1387,38 @@ endif::add-copy-button-to-env-var[]
 --|boolean 
 |`false`
 
+
+a|icon:lock[title=Fixed at build time] [[quarkus-helm_quarkus-helm-crds-mode]]`link:#quarkus-helm_quarkus-helm-crds-mode[quarkus.helm.crds.mode]`
+
+
+[.description]
+--
+How the Custom Resource Definitions (CRDs) are added to the chart. With `crds-directory`, the CRDs are written into the `crds` directory of the chart: Helm installs them only once, and `helm upgrade` never updates them. With `templates`, the CRDs are written into the `files/crds` directory and rendered by the `templates/crds.yaml` template as regular resources, so that `helm upgrade` updates them. In this mode, the CRDs are only installed when the `crds.install` value is true (the default).
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HELM_CRDS_MODE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HELM_CRDS_MODE+++`
+endif::add-copy-button-to-env-var[]
+--|`crds-directory`, `templates` 
+|`crds-directory`
+
+
+a|icon:lock[title=Fixed at build time] [[quarkus-helm_quarkus-helm-crds-keep]]`link:#quarkus-helm_quarkus-helm-crds-keep[quarkus.helm.crds.keep]`
+
+
+[.description]
+--
+Whether the CRDs are annotated with `helm.sh/resource-policy: keep`, so that `helm uninstall` does not delete them (and the custom resources along with them). It is only used when the mode is `templates`.
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HELM_CRDS_KEEP+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HELM_CRDS_KEEP+++`
+endif::add-copy-button-to-env-var[]
+--|boolean 
+|`true`
+
 |===

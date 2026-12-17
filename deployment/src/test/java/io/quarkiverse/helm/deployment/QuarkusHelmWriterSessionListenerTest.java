@@ -9,11 +9,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -595,6 +600,177 @@ public class QuarkusHelmWriterSessionListenerTest {
                 .build();
     }
 
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/572
+    @Test
+    public void shouldWriteCRDsIntoCrdsDirectoryByDefault() throws IOException {
+        Path chartDir = writeChartWithCRDs("crds-default", new TestHelmChartConfig("crds-default", tempDir));
+
+        assertTrue(Files.exists(chartDir.resolve("crds").resolve("generated.example.com-v1.yml")),
+                "The generated CRD should be in the crds directory");
+        assertTrue(Files.exists(chartDir.resolve("crds").resolve("user.example.com.yaml")),
+                "The user CRD should be in the crds directory");
+        assertFalse(Files.exists(chartDir.resolve("files")), "The files directory should not exist");
+        assertFalse(Files.exists(chartDir.resolve("templates").resolve("crds.yaml")),
+                "The CRDs template should not be generated");
+        assertFalse(Files.readString(chartDir.resolve("values.yaml")).contains("crds"),
+                "The crds.install value should not be generated");
+    }
+
+    @Test
+    public void shouldWriteCRDsAsTemplates() throws IOException {
+        Path chartDir = writeChartWithCRDs("crds-templates",
+                new TestHelmChartConfig("crds-templates", tempDir).withCrds(CrdsMode.TEMPLATES, true));
+
+        assertFalse(Files.exists(chartDir.resolve("crds")), "The crds directory should not exist");
+        Path crdsDir = chartDir.resolve("files").resolve("crds");
+        assertTrue(Files.readString(crdsDir.resolve("generated.example.com-v1.yml")).contains("{{ not a template }}"),
+                "The generated CRD should be copied unchanged");
+        assertTrue(Files.exists(crdsDir.resolve("user.example.com.yaml")), "The user CRD should be in the files directory");
+
+        String template = Files.readString(chartDir.resolve("templates").resolve("crds.yaml"));
+        assertTrue(template.startsWith("{{- if .Values.app.crds.install }}"),
+                "The CRDs template should be wrapped in the if statement. Actual content:\n" + template);
+        assertTrue(template.contains(".Files.Glob \"files/crds/*.{yml,yaml}\""),
+                "The CRDs template should load the CRDs from the files directory. Actual content:\n" + template);
+        assertTrue(template.contains("\"helm.sh/resource-policy\" \"keep\""),
+                "The CRDs template should add the keep policy. Actual content:\n" + template);
+
+        String values = Files.readString(chartDir.resolve("values.yaml"));
+        assertTrue(values.contains("crds:") && values.contains("install: true"),
+                "The crds.install value should be generated. Actual content:\n" + values);
+    }
+
+    @Test
+    public void shouldNotKeepCRDsWhenKeepIsDisabled() throws IOException {
+        Path chartDir = writeChartWithCRDs("crds-no-keep",
+                new TestHelmChartConfig("crds-no-keep", tempDir).withCrds(CrdsMode.TEMPLATES, false));
+
+        String template = Files.readString(chartDir.resolve("templates").resolve("crds.yaml"));
+        assertFalse(template.contains("helm.sh/resource-policy"),
+                "The CRDs template should not add the keep policy. Actual content:\n" + template);
+    }
+
+    @Test
+    public void shouldNotGenerateCRDsTemplateWhenThereAreNoCRDs() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "crds-none";
+        Path inputDir = tempDir.resolve("input-" + chartName);
+        Path outputDir = tempDir.resolve("output-" + chartName);
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        listener.writeHelmFiles(
+                chartName,
+                buildProject(inputDir),
+                new TestHelmChartConfig(chartName, inputDir).withCrds(CrdsMode.TEMPLATES, true),
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Path chartDir = outputDir.resolve(chartName);
+        assertFalse(Files.exists(chartDir.resolve("files")), "The files directory should not exist");
+        assertFalse(Files.exists(chartDir.resolve("templates").resolve("crds.yaml")),
+                "The CRDs template should not be generated");
+        assertFalse(Files.readString(chartDir.resolve("values.yaml")).contains("crds"),
+                "The crds.install value should not be generated");
+    }
+
+    @Test
+    public void shouldIncludeCRDsAsTemplatesInTarball() throws IOException {
+        String chartName = "crds-tarball";
+        Path chartDir = writeChartWithCRDs(chartName, new TestHelmChartConfig(chartName, tempDir) {
+            @Override
+            public boolean createTarFile() {
+                return true;
+            }
+        }.withCrds(CrdsMode.TEMPLATES, true));
+
+        Set<String> entries = new HashSet<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(new GzipCompressorInputStream(
+                Files.newInputStream(chartDir.getParent().resolve(chartName + "-1.0.0.tar.gz"))))) {
+            for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                entries.add(entry.getName());
+            }
+        }
+
+        assertTrue(entries.contains(chartName + "/templates/crds.yaml"), "Missing CRDs template. Actual entries: " + entries);
+        assertTrue(entries.contains(chartName + "/files/crds/generated.example.com-v1.yml"),
+                "Missing generated CRD. Actual entries: " + entries);
+        assertTrue(entries.contains(chartName + "/files/crds/user.example.com.yaml"),
+                "Missing user CRD. Actual entries: " + entries);
+    }
+
+    @Test
+    public void shouldNotOverwriteExistingCRDsTemplate() throws IOException {
+        String customTemplate = "# custom CRDs template\n";
+        Path chartDir = writeChartWithCRDs("crds-custom-template",
+                new TestHelmChartConfig("crds-custom-template", tempDir).withCrds(CrdsMode.TEMPLATES, true),
+                Map.of("crds.yaml", customTemplate.getBytes()));
+
+        assertEquals(customTemplate, Files.readString(chartDir.resolve("templates").resolve("crds.yaml")),
+                "The existing CRDs template should not be overwritten");
+        assertTrue(Files.exists(chartDir.resolve("files").resolve("crds").resolve("generated.example.com-v1.yml")),
+                "The CRDs should still be available in the files directory");
+    }
+
+    private Path writeChartWithCRDs(String chartName, HelmChartConfig helmConfig) throws IOException {
+        return writeChartWithCRDs(chartName, helmConfig, Collections.emptyMap());
+    }
+
+    private Path writeChartWithCRDs(String chartName, HelmChartConfig helmConfig, Map<String, byte[]> additionalTemplates)
+            throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        Path inputDir = tempDir.resolve("input-" + chartName);
+        Path outputDir = tempDir.resolve("output-" + chartName);
+        Files.createDirectories(inputDir.resolve("crds"));
+        Files.createDirectories(outputDir);
+        Files.writeString(inputDir.resolve("crds").resolve("user.example.com.yaml"), buildCRD("user", "User CRD"));
+
+        Map<String, byte[]> additionalCRDs = new LinkedHashMap<>();
+        additionalCRDs.put("generated.example.com-v1.yml", buildCRD("generated", "Use {{ not a template }}").getBytes());
+
+        listener.writeHelmFiles(
+                chartName,
+                buildProject(inputDir),
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                additionalTemplates,
+                additionalCRDs,
+                Collections.emptyList());
+
+        return outputDir.resolve(chartName);
+    }
+
+    private static String buildCRD(String plural, String description) {
+        return "apiVersion: apiextensions.k8s.io/v1\n" +
+                "kind: CustomResourceDefinition\n" +
+                "metadata:\n" +
+                "  name: " + plural + ".example.com\n" +
+                "spec:\n" +
+                "  group: example.com\n" +
+                "  names:\n" +
+                "    kind: " + plural + "\n" +
+                "    plural: " + plural + "\n" +
+                "  scope: Namespaced\n" +
+                "  versions:\n" +
+                "    - name: v1\n" +
+                "      served: true\n" +
+                "      storage: true\n" +
+                "      schema:\n" +
+                "        openAPIV3Schema:\n" +
+                "          description: \"" + description + "\"\n" +
+                "          type: object\n";
+    }
+
     private static ValueReferenceConfig valueReference(String value, String profile, Map<String, String> valueAsMap) {
         return new ValueReferenceConfig() {
             @Override
@@ -749,6 +925,14 @@ public class QuarkusHelmWriterSessionListenerTest {
         private final Path inputDir;
         private final boolean useHelmExpressions;
         private final Map<String, ExpressionConfig> customExpressions;
+        private CrdsMode crdsMode = CrdsMode.CRDS_DIRECTORY;
+        private boolean crdsKeep = true;
+
+        TestHelmChartConfig withCrds(CrdsMode mode, boolean keep) {
+            this.crdsMode = mode;
+            this.crdsKeep = keep;
+            return this;
+        }
 
         TestHelmChartConfig(String chartName, Path inputDir) {
             this(chartName, inputDir, false);
@@ -1058,6 +1242,21 @@ public class QuarkusHelmWriterSessionListenerTest {
                 @Override
                 public String deletePolicy() {
                     return "before-hook-creation";
+                }
+            };
+        }
+
+        @Override
+        public CrdsConfig crds() {
+            return new CrdsConfig() {
+                @Override
+                public CrdsMode mode() {
+                    return crdsMode;
+                }
+
+                @Override
+                public boolean keep() {
+                    return crdsKeep;
                 }
             };
         }

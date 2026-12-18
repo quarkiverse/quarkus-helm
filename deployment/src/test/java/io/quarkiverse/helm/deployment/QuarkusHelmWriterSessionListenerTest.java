@@ -20,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.dekorate.ConfigReference;
 import io.dekorate.project.BuildInfo;
 import io.dekorate.project.Project;
+import io.dekorate.utils.Serialization;
 
 public class QuarkusHelmWriterSessionListenerTest {
 
@@ -401,6 +402,71 @@ public class QuarkusHelmWriterSessionListenerTest {
                 Collections.emptyList()));
         assertTrue(exception.getMessage().contains("Set only one of them"),
                 "The error should explain the misconfiguration. Actual message: " + exception.getMessage());
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/433
+    @Test
+    public void shouldKeepQuotesOfValuesEndingWithCurlyBrackets() throws IOException {
+        String backendConfig = "{\"port\":{\"someport\":\"mybackendconfig\"}}";
+        String service = writeService("test-chart-curly-brackets",
+                "    cloud.google.com/backend-config: '" + backendConfig + "'\n"
+                        + "    short: '{\"a\":{\"b\":1}}'\n");
+
+        Map<String, Object> resource = Serialization.yamlMapper().readValue(service, Map.class);
+        Map<String, Object> annotations = (Map<String, Object>) ((Map<String, Object>) resource.get("metadata"))
+                .get("annotations");
+        assertEquals(backendConfig, annotations.get("cloud.google.com/backend-config"),
+                "The annotation should not be modified. Actual content:\n" + service);
+        assertEquals("{\"a\":{\"b\":1}}", annotations.get("short"),
+                "The annotation should not be modified. Actual content:\n" + service);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/433
+    @Test
+    public void shouldOnlyRemoveQuotesOfValuesThatAreHelmExpressions() throws IOException {
+        String service = writeService("test-chart-expression-quotes",
+                "    expression: '{{ .Values.app.foo }}'\n"
+                        + "    prefixed: 'prefix-{{ .Values.app.foo }}'\n"
+                        + "    suffixed: '{{ .Values.app.foo }}-suffix'\n");
+
+        assertTrue(service.contains("expression: {{ .Values.app.foo }}" + System.lineSeparator()),
+                "The quotes of a Helm expression should be removed. Actual content:\n" + service);
+        assertTrue(service.contains("prefixed: \"prefix-{{ .Values.app.foo }}\"" + System.lineSeparator()),
+                "The value with a prefix should keep both quotes. Actual content:\n" + service);
+        assertTrue(service.contains("suffixed: \"{{ .Values.app.foo }}-suffix\"" + System.lineSeparator()),
+                "The value with a suffix should keep both quotes. Actual content:\n" + service);
+    }
+
+    private String writeService(String chartName, String annotations) throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        Path inputDir = tempDir.resolve("input-" + chartName);
+        Path outputDir = tempDir.resolve("output-" + chartName);
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+
+        String serviceYaml = "apiVersion: v1\n" +
+                "kind: Service\n" +
+                "metadata:\n" +
+                "  annotations:\n" +
+                annotations +
+                "  name: test-app\n";
+        Map<String, byte[]> generatedFiles = new LinkedHashMap<>();
+        generatedFiles.put("kubernetes.yml", serviceYaml.getBytes());
+
+        listener.writeHelmFiles(
+                chartName,
+                buildProject(inputDir),
+                new TestHelmChartConfig(chartName, inputDir),
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                generatedFiles,
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        return Files.readString(outputDir.resolve(chartName).resolve("templates").resolve("service.yaml"));
     }
 
     // see: https://github.com/quarkiverse/quarkus-helm/issues/462

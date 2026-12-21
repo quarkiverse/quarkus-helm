@@ -251,6 +251,9 @@ jobs:
       - name: Delete namespace "helmtemplates" using Helm
         run: kubectl delete namespace helmtemplates
 
+      - name: Verify Integration Test With CRDs as templates
+        run: bash $GITHUB_WORKSPACE/.github/scripts/verifyCrdsAsTemplates.sh helmcrds
+
       - name: Verify Integration Test With Dependency
         run: |
           K8S_NAMESPACE=helmdeps1

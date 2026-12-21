@@ -54,6 +54,7 @@ Apart from all the features supported by the Quarkus Helm extension, in this doc
 
 - xref:index.adoc#usage-helm-kubernetes[Kubernetes]
 - xref:index.adoc#usage-helm-openshift[OpenShift]
+- xref:index.adoc#crds[Custom Resource Definitions (CRDs)]
 - xref:index.adoc#cli[Using CLI]
 - xref:example-crud.adoc[Example: How to generate the Helm Chart of a REST CRUD Quarkus application]
 - xref:example-argocd.adoc[Example: How to configure a Continuous Delivery (CD) workflow using Quarkus Helm and ArgoCD]
@@ -1058,6 +1059,52 @@ app:
 
 So, when installing the chart, the Ingress resource won't be installed by default.
 Now, to install it, you need to explicitly set the `app.ingress.enabled=true` property as `helm install quarkus local/chart --set app.ingress.enabled=false` and then the Ingress resource would be installed.
+
+[[crds]]
+== Custom Resource Definitions (CRDs)
+
+The extension adds to the chart the CRDs that are located in the `crds` folder of the input directory (by default, `src/main/helm/crds`), and the CRDs that are provided by other extensions (for example, the https://github.com/quarkiverse/quarkus-operator-sdk[Quarkus Operator SDK] extension).
+
+By default, the CRDs are written into the `crds` directory of the chart. Helm gives a https://helm.sh/docs/chart_best_practices/custom_resource_definitions/[special treatment] to this directory:
+
+- `helm install` skips the CRDs that already exist in the cluster.
+- `helm upgrade` never updates the CRDs.
+- `helm uninstall` never deletes the CRDs.
+
+Therefore, when the schema of a CRD changes, upgrading the chart does not update the CRD in the cluster.
+
+[[crds-as-templates]]
+=== Updating the CRDs when upgrading the chart
+
+To let `helm upgrade` update the CRDs, you can configure the extension to emit the CRDs as regular chart templates:
+
+[source,properties]
+----
+quarkus.helm.crds.mode=templates
+----
+
+With this configuration:
+
+- The CRDs are written unchanged into the `files/crds` directory of the chart, instead of the `crds` directory.
+- The extension generates the `templates/crds.yaml` template, which renders all the CRDs from the `.yml` and `.yaml` files of the `files/crds` directory as regular resources. A file can contain several CRDs separated by `---`, and the other files of the directory are ignored.
+- The `app.crds.install` property is added in the `values.yaml` file:
+
+[source,yaml]
+----
+app:
+  crds:
+    install: true
+----
+
+- The CRDs are annotated with `helm.sh/resource-policy: keep`, so `helm uninstall` does not delete the CRDs (which would also delete all the custom resources). You can disable this annotation using the property `quarkus.helm.crds.keep=false`.
+
+When using this mode, take into account that:
+
+- **The CRDs are rendered again by Helm:** the content of the CRDs is the same, but the keys are sorted alphabetically and the comments are removed.
+- **Migrating from the `crds` directory:** the CRDs that were installed by a previous version of the chart using the `crds` directory don't have the Helm ownership metadata. The first `helm install` or `helm upgrade` fails with `invalid ownership metadata` until you add the `app.kubernetes.io/managed-by=Helm` label, and the `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations to the existing CRDs.
+- **CRDs applied using `kubectl apply`:** these CRDs don't have the Helm ownership metadata either, so they need the same label and annotations. Moreover, when the CRDs of the chart are different from the ones in the cluster, Helm 4 (which uses server-side apply) fails with a conflict with the `kubectl-client-side-apply` field manager. You need to use the `--force-conflicts` option once: after that, Helm owns the fields and the next upgrades work without this option.
+- **Several releases in the same cluster:** the CRDs are cluster-scoped, and only one release can own them. The other releases need to be installed with `--set app.crds.install=false`.
+- **Custom resources in the same chart:** if the chart also creates custom resources of its own CRDs, the first installation can fail because the CRDs are not established yet. In this case, keep using the default `crds-directory` mode.
 
 [[cli]]
 == Command line interface

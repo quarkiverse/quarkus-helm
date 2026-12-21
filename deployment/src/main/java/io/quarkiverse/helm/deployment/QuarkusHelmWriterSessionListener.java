@@ -81,6 +81,12 @@ public class QuarkusHelmWriterSessionListener {
     private static final String METADATA = "metadata";
     private static final String NAME = "name";
     private static final String ENVIRONMENT_PROPERTY_GROUP = "envs.";
+    /**
+     * A double-quoted YAML value that starts with "{{" and ends with "}}": the quotes are removed, so Helm can render the
+     * expression. The quotes are not removed when only one side matches (for example, a JSON value that ends with "}}").
+     */
+    private static final Pattern QUOTED_HELM_EXPRESSION = Pattern.compile(
+            "\"(" + Pattern.quote(START_TAG) + "(?:[^\"\\\\]|\\\\.)*" + Pattern.quote(END_TAG) + ")\"", Pattern.DOTALL);
     private static final String IF_STATEMENT_START_TAG = "{{- if .Values.%s }}";
     private static final String TEMPLATE_FUNCTION_START_TAG = "{{- define";
     private static final String TEMPLATE_FUNCTION_END_TAG = "{{- end }}";
@@ -1263,9 +1269,7 @@ public class QuarkusHelmWriterSessionListener {
     }
 
     private static String applyKnownPatterns(String adaptedString) {
-        adaptedString = adaptedString
-                .replaceAll(Pattern.quote("\"" + START_TAG), START_TAG)
-                .replaceAll(Pattern.quote(END_TAG + "\""), END_TAG)
+        adaptedString = QUOTED_HELM_EXPRESSION.matcher(adaptedString).replaceAll("$1")
                 .replaceAll("\"" + START_EXPRESSION_TOKEN, EMPTY)
                 .replaceAll(END_EXPRESSION_TOKEN + "\"", EMPTY)
                 .replaceAll(SEPARATOR_QUOTES, "\"")

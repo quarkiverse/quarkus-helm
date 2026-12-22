@@ -82,13 +82,13 @@ public class QuarkusHelmWriterSessionListener {
     private static final String NAME = "name";
     private static final String ENVIRONMENT_PROPERTY_GROUP = "envs.";
     private static final String IF_STATEMENT_START_TAG = "{{- if .Values.%s }}";
+    private static final String IF_STATEMENT_ENABLED_BY_DEFAULT_START_TAG = "{{- if dig %s true .Values.AsMap }}";
     private static final String TEMPLATE_FUNCTION_START_TAG = "{{- define";
     private static final String TEMPLATE_FUNCTION_END_TAG = "{{- end }}";
     private static final String HELM_HELPER_PREFIX = "_";
     private static final String CRDS = "crds";
     private static final String FILES = "files";
     private static final String CRDS_TEMPLATE = CRDS + YAML;
-    private static final String CRDS_INSTALL_PROPERTY = CRDS + ".install";
     private static final String CRDS_INSTALL_DESCRIPTION = "Determine if the Custom Resource Definitions (CRDs) should be installed or not.";
     private static final boolean APPEND = true;
     private static final Logger LOGGER = Logger.getLogger(QuarkusHelmWriterSessionListener.class);
@@ -204,7 +204,7 @@ public class QuarkusHelmWriterSessionListener {
         }
 
         List<String> lines = new ArrayList<>();
-        lines.add(String.format(IF_STATEMENT_START_TAG, deductProperty(helmConfig, CRDS_INSTALL_PROPERTY)));
+        lines.add(ifStatementEnabledByDefault(deductProperty(helmConfig, helmConfig.crds().property())));
         lines.add("{{- range $path, $_ := .Files.Glob \"" + FILES + "/" + CRDS + "/*.{yml,yaml}\" }}");
         lines.add("{{- range $document := regexSplit \"(?m)^---\\\\s*$\" ($.Files.Get $path) -1 }}");
         lines.add("{{- $crd := fromYaml $document }}");
@@ -222,6 +222,17 @@ public class QuarkusHelmWriterSessionListener {
         lines.add("{{- end }}");
 
         return writeFile(String.join(System.lineSeparator(), lines) + System.lineSeparator(), template);
+    }
+
+    /**
+     * Generates an if statement that is also true when the property is not set, for example when the user removes it
+     * using "--set property=null". The "dig" function needs a plain map, and ".Values" is not, so it uses ".Values.AsMap".
+     */
+    private static String ifStatementEnabledByDefault(String property) {
+        String keys = Arrays.stream(property.split(Pattern.quote(".")))
+                .map(key -> "\"" + key + "\"")
+                .collect(Collectors.joining(" "));
+        return String.format(IF_STATEMENT_ENABLED_BY_DEFAULT_START_TAG, keys);
     }
 
     private Path getCRDsOutputDir(String name, Path outputDir, boolean crdsAsTemplates) {
@@ -1079,7 +1090,7 @@ public class QuarkusHelmWriterSessionListener {
 
         // Populate the flag to install the CRDs
         if (crdsAsTemplates) {
-            String propertyName = deductProperty(helmConfig, CRDS_INSTALL_PROPERTY);
+            String propertyName = deductProperty(helmConfig, helmConfig.crds().property());
             ConfigReference configReference = new ConfigReference.Builder(propertyName, new String[0])
                     .withDescription(CRDS_INSTALL_DESCRIPTION)
                     .withValue(true)

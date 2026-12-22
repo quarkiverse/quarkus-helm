@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.dekorate.ConfigReference;
 import io.dekorate.project.BuildInfo;
 import io.dekorate.project.Project;
+import io.dekorate.utils.Serialization;
 
 public class QuarkusHelmWriterSessionListenerTest {
 
@@ -600,6 +601,72 @@ public class QuarkusHelmWriterSessionListenerTest {
                 .build();
     }
 
+    @Test
+    public void shouldNotAddRootAliasToRootlessPropertiesInValuesSchema() throws IOException {
+        QuarkusHelmWriterSessionListener listener = new QuarkusHelmWriterSessionListener();
+
+        String chartName = "schema-rootless";
+        Path inputDir = tempDir.resolve("input-" + chartName);
+        Path outputDir = tempDir.resolve("output-" + chartName);
+        Files.createDirectories(inputDir);
+        Files.createDirectories(outputDir);
+        // a property from the user "values.yaml" file is already at the right place
+        Files.writeString(inputDir.resolve("values.yaml"), "global:\n  flag: true\n");
+
+        Map<String, ValueReferenceConfig> valueReferences = new LinkedHashMap<>();
+        valueReferences.put("@.rootless", valueReference("rootless-value", null, Collections.emptyMap()));
+        valueReferences.put("rooted", valueReference("rooted-value", null, Collections.emptyMap()));
+
+        HelmChartConfig helmConfig = new TestHelmChartConfig(chartName, inputDir) {
+            @Override
+            public Map<String, ValueReferenceConfig> values() {
+                return valueReferences;
+            }
+
+            @Override
+            public boolean createValuesSchemaFile() {
+                return true;
+            }
+        };
+
+        listener.writeHelmFiles(
+                chartName,
+                buildProject(inputDir),
+                helmConfig,
+                Collections.emptyList(),
+                inputDir,
+                outputDir,
+                buildGeneratedFiles(),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                Collections.emptyList());
+
+        Map<String, Object> properties = readValuesSchemaProperties(outputDir.resolve(chartName));
+        assertTrue(properties.containsKey("rootless"),
+                "The rootless property should be at the top level of the schema. Actual properties: " + properties);
+        assertTrue(properties.containsKey("global"),
+                "The property of the user values.yaml file should be at the top level of the schema. Actual properties: "
+                        + properties);
+
+        Map<String, Object> app = schemaProperties(properties, "app");
+        assertEquals(Set.of("rooted"), app.keySet(),
+                "Only the properties under the root alias should be under 'app' in the schema");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readValuesSchemaProperties(Path chartDir) throws IOException {
+        Map<String, Object> schema = Serialization.yamlMapper().readValue(chartDir.resolve("values.schema.json").toFile(),
+                Map.class);
+        return (Map<String, Object>) schema.get("properties");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> schemaProperties(Map<String, Object> properties, String name) {
+        Map<String, Object> property = (Map<String, Object>) properties.get(name);
+        assertTrue(property != null, "Missing '" + name + "' in the schema. Actual properties: " + properties);
+        return (Map<String, Object>) property.get("properties");
+    }
+
     // see: https://github.com/quarkiverse/quarkus-helm/issues/572
     @Test
     public void shouldWriteCRDsIntoCrdsDirectoryByDefault() throws IOException {
@@ -628,7 +695,8 @@ public class QuarkusHelmWriterSessionListenerTest {
         assertTrue(Files.exists(crdsDir.resolve("user.example.com.yaml")), "The user CRD should be in the files directory");
 
         String template = Files.readString(chartDir.resolve("templates").resolve("crds.yaml"));
-        assertTrue(template.startsWith("{{- if .Values.app.crds.install }}"),
+        assertTrue(
+                template.startsWith("{{- if dig \"app\" \"crds\" \"install\" true .Values.AsMap }}" + System.lineSeparator()),
                 "The CRDs template should be wrapped in the if statement. Actual content:\n" + template);
         assertTrue(template.contains(".Files.Glob \"files/crds/*.{yml,yaml}\""),
                 "The CRDs template should load the CRDs from the files directory. Actual content:\n" + template);
@@ -638,6 +706,49 @@ public class QuarkusHelmWriterSessionListenerTest {
         String values = Files.readString(chartDir.resolve("values.yaml"));
         assertTrue(values.contains("crds:") && values.contains("install: true"),
                 "The crds.install value should be generated. Actual content:\n" + values);
+    }
+
+    // see: https://github.com/quarkiverse/quarkus-helm/issues/605
+    @Test
+    public void shouldUseCustomPropertyToInstallCRDs() throws IOException {
+        String chartName = "crds-custom-property";
+        Path chartDir = writeChartWithCRDs(chartName, new TestHelmChartConfig(chartName, tempDir) {
+            @Override
+            public boolean createValuesSchemaFile() {
+                return true;
+            }
+        }.withCrds(CrdsMode.TEMPLATES, true).withCrdsProperty("@.crds.enabled"));
+
+        String template = Files.readString(chartDir.resolve("templates").resolve("crds.yaml"));
+        assertTrue(template.startsWith("{{- if dig \"crds\" \"enabled\" true .Values.AsMap }}" + System.lineSeparator()),
+                "The CRDs template should use the custom property without the root alias. Actual content:\n" + template);
+
+        Map<String, Object> values = Serialization.yamlMapper().readValue(chartDir.resolve("values.yaml").toFile(), Map.class);
+        assertEquals(Map.of("enabled", true), values.get("crds"),
+                "The custom property should be at the top level of the values. Actual content: " + values);
+        assertFalse(Files.readString(chartDir.resolve("values.yaml")).contains("install"),
+                "The default crds.install value should not be generated");
+
+        Map<String, Object> properties = readValuesSchemaProperties(chartDir);
+        assertEquals(Set.of("enabled"), schemaProperties(properties, "crds").keySet(),
+                "The custom property should be at the top level of the schema. Actual properties: " + properties);
+        assertFalse(properties.containsKey("app"),
+                "The custom property should not be under the root alias in the schema. Actual properties: " + properties);
+    }
+
+    @Test
+    public void shouldUseCustomPropertyUnderRootAliasToInstallCRDs() throws IOException {
+        String chartName = "crds-custom-nested-property";
+        Path chartDir = writeChartWithCRDs(chartName,
+                new TestHelmChartConfig(chartName, tempDir).withCrds(CrdsMode.TEMPLATES, true).withCrdsProperty("installCRDs"));
+
+        String template = Files.readString(chartDir.resolve("templates").resolve("crds.yaml"));
+        assertTrue(template.startsWith("{{- if dig \"app\" \"installCRDs\" true .Values.AsMap }}" + System.lineSeparator()),
+                "The CRDs template should use the custom property under the root alias. Actual content:\n" + template);
+
+        Map<String, Object> values = Serialization.yamlMapper().readValue(chartDir.resolve("values.yaml").toFile(), Map.class);
+        assertEquals(Map.of("installCRDs", true), values.get("app"),
+                "The custom property should be under the root alias in the values. Actual content: " + values);
     }
 
     @Test
@@ -927,10 +1038,16 @@ public class QuarkusHelmWriterSessionListenerTest {
         private final Map<String, ExpressionConfig> customExpressions;
         private CrdsMode crdsMode = CrdsMode.CRDS_DIRECTORY;
         private boolean crdsKeep = true;
+        private String crdsProperty = "crds.install";
 
         TestHelmChartConfig withCrds(CrdsMode mode, boolean keep) {
             this.crdsMode = mode;
             this.crdsKeep = keep;
+            return this;
+        }
+
+        TestHelmChartConfig withCrdsProperty(String property) {
+            this.crdsProperty = property;
             return this;
         }
 
@@ -1252,6 +1369,11 @@ public class QuarkusHelmWriterSessionListenerTest {
                 @Override
                 public CrdsMode mode() {
                     return crdsMode;
+                }
+
+                @Override
+                public String property() {
+                    return crdsProperty;
                 }
 
                 @Override

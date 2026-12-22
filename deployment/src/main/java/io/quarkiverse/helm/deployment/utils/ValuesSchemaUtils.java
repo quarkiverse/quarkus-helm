@@ -29,7 +29,8 @@ public final class ValuesSchemaUtils {
         // from value references
         for (Map.Entry<String, ValuesHolder.HelmValueHolder> value : prodValues.entrySet()) {
             ConfigReference configReference = value.getValue().configReference;
-            String[] tree = deductProperty(helmConfig, value.getKey()).split(Pattern.quote("."));
+            // the keys of the values are the final properties in the "values.yaml" file: the root alias was already added
+            String[] tree = value.getKey().split(Pattern.quote("."));
             ValuesSchemaProperty parent = null;
             Map<String, ValuesSchemaProperty> location = schema.getProperties();
             for (int index = 0; index < tree.length - 1; index++) {

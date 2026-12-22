@@ -32,7 +32,7 @@ public class KubernetesWithCrdsIT {
     @Test
     public void shouldGenerateCrdsTemplate() throws IOException {
         String template = Files.readString(chart("templates", "crds.yaml"));
-        assertTrue(template.startsWith("{{- if .Values.app.crds.install }}"),
+        assertTrue(template.startsWith("{{- if dig \"app\" \"crds\" \"install\" true .Values.AsMap }}"),
                 "The CRDs template is not wrapped in the if statement. Actual content:\n" + template);
         assertTrue(template.contains(".Files.Glob \"files/crds/*.{yml,yaml}\""),
                 "The CRDs template does not load the CRDs from the files directory. Actual content:\n" + template);

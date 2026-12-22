@@ -1098,9 +1098,28 @@ app:
 
 - The CRDs are annotated with `helm.sh/resource-policy: keep`, so `helm uninstall` does not delete the CRDs (which would also delete all the custom resources). You can disable this annotation using the property `quarkus.helm.crds.keep=false`.
 
+The CRDs are installed unless the `app.crds.install` property is `false`. They are also installed when the property is removed from the values, for example using `--set app.crds.install=null`.
+
+You can change the name and the location of this property using `quarkus.helm.crds.property`. As for the other properties, if the property starts with `@.`, it is added at the top level of the `values.yaml` file instead of under the root alias:
+
+[source,properties]
+----
+quarkus.helm.crds.mode=templates
+quarkus.helm.crds.property=@.crds.enabled
+----
+
+This configuration generates the following `values.yaml` file:
+
+[source,yaml]
+----
+crds:
+  enabled: true
+----
+
 When using this mode, take into account that:
 
-- **The CRDs are rendered again by Helm:** the content of the CRDs is the same, but the keys are sorted alphabetically and the comments are removed.
+- **Helm version:** the generated template uses the `dig` function, so it needs Helm 3.5.0 or later.
+- **The CRDs are rendered again by Helm:** the content of the CRDs is the same, but the keys are sorted alphabetically and the comments are removed. The numbers are read as floating point numbers, so `65535.0` is written as `65535`, and the integers greater than 2^53 lose precision.
 - **Migrating from the `crds` directory:** the CRDs that were installed by a previous version of the chart using the `crds` directory don't have the Helm ownership metadata. The first `helm install` or `helm upgrade` fails with `invalid ownership metadata` until you add the `app.kubernetes.io/managed-by=Helm` label, and the `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations to the existing CRDs.
 - **CRDs applied using `kubectl apply`:** these CRDs don't have the Helm ownership metadata either, so they need the same label and annotations. Moreover, when the CRDs of the chart are different from the ones in the cluster, Helm 4 (which uses server-side apply) fails with a conflict with the `kubectl-client-side-apply` field manager. You need to use the `--force-conflicts` option once: after that, Helm owns the fields and the next upgrades work without this option.
 - **Several releases in the same cluster:** the CRDs are cluster-scoped, and only one release can own them. The other releases need to be installed with `--set app.crds.install=false`.

@@ -62,6 +62,11 @@ assertFails() {
   echo "OK: $description"
 }
 
+# Counts the CRDs that "helm template" renders using the given options
+renderedCrds() {
+  helm template "$RELEASE" "$CHART" "$@" | grep -c '^kind: CustomResourceDefinition$' || true
+}
+
 assertEquals() {
   if [[ "$2" != "$3" ]]; then
     echo "FAILED: $1. Expected '$2', but was '$3'" >&2
@@ -73,6 +78,10 @@ assertEquals() {
 echo "=== helm install creates the CRDs with the keep policy"
 mvn -q clean package -DskipTests
 helm lint "$CHART"
+assertEquals "the CRDs are rendered by default" "1" "$(renderedCrds)"
+assertEquals "the CRDs are not rendered when app.crds.install is false" "0" "$(renderedCrds --set app.crds.install=false)"
+assertEquals "the CRDs are rendered when app.crds.install is removed" "1" "$(renderedCrds --set app.crds.install=null)"
+assertEquals "the CRDs are rendered when app.crds is removed" "1" "$(renderedCrds --set app.crds=null)"
 helm install "$RELEASE" "$CHART" -n "$K8S_NAMESPACE" --create-namespace --set app.replicas=0 > /dev/null
 kubectl wait --for=condition=Established "crd/$CRD" --timeout=60s
 assertEquals "the CRD has the keep policy" "keep" "$(kubectl get crd "$CRD" -o jsonpath="$RESOURCE_POLICY")"

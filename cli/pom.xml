@@ -26,9 +26,13 @@
       <artifactId>quarkus-mcp-server-cli-adapter</artifactId>
       <version>${quarkus-mcp.version}</version>
     </dependency>
-   <dependency>
+    <dependency>
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-kubernetes-spi</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.smallrye.config</groupId>
+      <artifactId>smallrye-config-source-yaml</artifactId>
     </dependency>
     <dependency>
       <groupId>io.quarkus</groupId>
@@ -47,6 +51,12 @@
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-devtools-common</artifactId>
       <optional>true</optional>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
     </dependency>
   </dependencies>
   <build>

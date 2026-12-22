@@ -1,0 +1,20 @@
+plugins {
+    id 'java'
+    id 'io.quarkus'
+}
+
+repositories {
+    mavenCentral()
+    mavenLocal()
+}
+
+dependencies {
+    implementation enforcedPlatform("io.quarkus:quarkus-bom:${quarkusVersion}")
+    implementation 'io.quarkus:quarkus-rest'
+    if (useHelmExtension.toBoolean()) {
+        implementation "io.quarkiverse.helm:quarkus-helm:${quarkusHelmVersion}"
+    }
+}
+
+group = 'io.quarkiverse.helm.tests'
+version = '1.0.0-SNAPSHOT'

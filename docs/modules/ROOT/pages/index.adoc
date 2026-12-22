@@ -1189,6 +1189,37 @@ To uninstall a chart:
 quarkus helm uninstall
 ----
 
+==== Generating charts
+
+To generate the Helm charts of the current project without building the application:
+
+[source,bash]
+----
+quarkus helm generate
+----
+
+The command generates the charts in the `.helm` directory of the project. To use a different directory:
+
+[source,bash]
+----
+quarkus helm generate path/to/charts
+----
+
+The command works even when the project does not use the `quarkus-helm` extension: the extension is added on the fly, only to generate the charts. In this case, the plugin needs to be xref:index.adoc#_manual_installation[installed manually]. In Gradle projects, the extension is added by compiling the project with Gradle (`classes` task), using the Gradle wrapper of the project or the `gradle` command.
+
+The `quarkus.helm` properties are read from the `application.properties`, `application.yaml` or `application.yml` files located in the `src/main/resources` directory of the project.
+
+**Note**: The command does not build the application, but the project needs to be compiled first (for example, using `mvn compile` or `gradle classes`). In Gradle projects, the dependencies are also read when the project is compiled, so compile the project again after changing them. Only the default build directory of Gradle (`build`) is supported.
+
+=== Using the CLI as MCP server
+
+The CLI can also expose its commands as tools of a https://modelcontextprotocol.io[Model Context Protocol (MCP)] server over the standard input/output, so they can be used by AI assistants:
+
+[source,bash]
+----
+quarkus helm --mcp
+----
+
 [[configuration-reference]]
 == Configuration Reference
 

@@ -1,0 +1,11 @@
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+        mavenLocal()
+    }
+    plugins {
+        id 'io.quarkus' version "${quarkusVersion}"
+    }
+}
+rootProject.name = 'generated-by-cli-gradle'

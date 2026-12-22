@@ -22,5 +22,6 @@
     <module>helm-kubernetes-full</module>
     <module>helm-knative-minimal</module>
     <module>helm-openshift-minimal</module>
+    <module>helm-cli-generate</module>
   </modules>
 </project>

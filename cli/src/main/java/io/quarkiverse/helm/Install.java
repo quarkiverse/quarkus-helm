@@ -19,7 +19,7 @@ public class Install extends ChartCommand {
     @Option(names = { "-s", "--set" }, description = "Set values")
     java.util.List<String> values = new ArrayList<>();
 
-    @Option(arity = "0..1", names = { "-n", "--namespace" }, description = "The namespace to use for install")
+    @Option(arity = "1", names = { "-n", "--namespace" }, description = "The namespace to use for install")
     Optional<String> namespace = Optional.empty();
 
     @Option(arity = "0..1", names = { "--devel" }, description = "Use development version, too")

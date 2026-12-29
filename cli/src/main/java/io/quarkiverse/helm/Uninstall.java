@@ -15,7 +15,7 @@ import picocli.CommandLine.Unmatched;
 @Command(name = "uninstall", sortOptions = false, mixinStandardHelpOptions = false, header = "Helm Uninstall")
 public class Uninstall extends ChartCommand {
 
-    @Option(arity = "0..1", names = { "-n", "--namespace" }, description = "The namespace to use for install")
+    @Option(arity = "1", names = { "-n", "--namespace" }, description = "The namespace to use for install")
     Optional<String> namespace = Optional.empty();
 
     @Parameters(index = "0", arity = "0..1", paramLabel = "NAME", description = "The chart name of the chart")

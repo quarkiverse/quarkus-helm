@@ -3,7 +3,6 @@ package io.quarkiverse.helm;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.time.Duration;
 import java.util.Collection;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -16,18 +15,30 @@ public final class ExecUtil {
         // Utility Class
     }
 
-    public static boolean execWithTimeout(File directory, Function<InputStream, Runnable> outputFilterFunction,
-            Duration timeout, String command, Collection<String> args) {
+    /**
+     * Execute the given command with arguments within the specified directory, and wait until it ends and all its output
+     * is read.
+     *
+     * @param directory The directory
+     * @param outputFilterFunction A function that creates the reader of the output
+     * @param command The command
+     * @param args The command arguments
+     * @return true if the command ended with the exit code 0
+     */
+    public static boolean exec(File directory, Function<InputStream, Runnable> outputFilterFunction, String command,
+            Collection<String> args) {
+        Process process = startProcess(directory, command, args);
         try {
-            Process process = startProcess(directory, command, args);
             Thread t = new Thread(outputFilterFunction.apply(process.getInputStream()));
             t.setName("Process stdout");
             t.setDaemon(true);
             t.start();
-            process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            destroyProcess(process);
-            return process.exitValue() == 0;
+            int exitCode = process.waitFor();
+            t.join();
+            return exitCode == 0;
         } catch (InterruptedException e) {
+            destroyProcess(process);
+            Thread.currentThread().interrupt();
             return false;
         }
     }

@@ -2,7 +2,6 @@ package io.quarkiverse.helm;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -79,9 +78,8 @@ public abstract class ChartCommand implements Callable<Integer> {
                     continue;
                 }
 
-                boolean success = ExecUtil.execWithTimeout(currentDir.toFile(),
+                boolean success = ExecUtil.exec(currentDir.toFile(),
                         i -> new HelmCommandOutput(i),
-                        Duration.ofSeconds(10),
                         "helm",
                         arguments);
 
